@@ -226,8 +226,8 @@ flowchart TD
 
 L'hypothèse « rapports db.report » du journal de session était donc une
 supposition. Conséquence de modélisation : le rapport est un **outil côté
-serveur MCP** qui agrège les lectures existantes et écrit un Markdown dans le
-sandbox. Aucun appel RPC nouveau côté Metasploit.
+serveur MCP** qui agrège les lectures existantes et écrit un Markdown dans
+l'ExchangeZone. Aucun appel RPC nouveau côté Metasploit.
 
 ### 6.2 Le buffer de session existe déjà côté msfrpcd
 
