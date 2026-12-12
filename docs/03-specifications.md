@@ -202,13 +202,13 @@ flowchart TD
 ## 5. Ce que ce modèle ne couvre pas (étiqueté, pas caché)
 
 - **Meterpreter riche** (upload/download, screenshot) : pas modélisé, pas codé. À modéliser AVANT toute implémentation. → couvert en v1.2.0 (§ 6-11).
-- **Rapports** (`db.report`) : idem — point d'entrée identifié, signatures à vérifier dans rpc_db.rb avant code. → couvert en v1.2.0 (§ 6-11).
+- **Reports** (`db.report`) : idem — point d'entrée identifié, signatures à vérifier dans rpc_db.rb avant code. → couvert en v1.2.0 (§ 6-11).
 - **Multi-sessions interactives** avec journal : `interact_session` est un aller-retour simple ; un vrai flux modéliserait un objet journal par session. → couvert en v1.2.0 (§ 6-11, SessionJournal).
 - **Concurrentité** : INV-1 (connexion unique) n'est pas thread-safe documentée ; si deux tools tournent en parallèle sur la même connexion, comportement non garanti par pymetasploit3. À documenter/verrouiller si besoin.
 
 ---
 
-# v1.2.0 — Meterpreter riche (Actions), rapports, journaux de session
+# v1.2.0 — Meterpreter riche (Actions), reports, journaux de session
 
 > **Statut : VALIDÉ par l'humain (Christophe) le 13/12/2026.**
 > Rien de ceci n'est codé. Les signatures RPC citées ont toutes été vérifiées
@@ -225,7 +225,7 @@ flowchart TD
 - des **lectures** : hosts, services, vulns, notes, events, loots.
 
 L'hypothèse « rapports db.report » du journal de session était donc une
-supposition. Conséquence de modélisation : le rapport est un **outil côté
+supposition. Conséquence de modélisation : le report est un **outil côté
 serveur MCP** qui agrège les lectures existantes et écrit un Markdown dans
 l'ExchangeZone. Aucun appel RPC nouveau côté Metasploit.
 
@@ -266,7 +266,7 @@ le serveur MCP doit donc le recopier dans l'ExchangeZone.
 ```
 ~/metasploit-mcp/share/     ← créé par le serveur au démarrage si absent
 ├── files/                   ← upload/download de fichiers
-└── reports/                 ← rapports Markdown générés
+└── reports/                 ← reports Markdown générés
 ```
 
 **Responsabilité unique** : zone d'échange (ExchangeZone) de fichiers entre l'agent IA,
@@ -304,16 +304,16 @@ classDiagram
         +download(sid, distant, local)
         +screenshot(sid) -> fichiers dans share/files/
     }
-    class Rapport {
-        +generer(workspace) -> share/reports/rapport-WS-date.md
+    class Report {
+        +generer(workspace) -> share/reports/report-WS-date.md
         -agrège hosts/services/vulns/notes/loots
     }
     MsfRpcClient --> SessionJournal : ring_read/ring_last
     MsfRpcClient --> MeterpreterActions : write/read meterpreter
-    MsfRpcClient --> Rapport : lectures db.*
+    MsfRpcClient --> Report : lectures db.*
     ExchangeZone <-- MeterpreterActions : résout les chemins (INV-10)
-    ExchangeZone <-- Rapport : écrit le Markdown
-    Rapport ..> DB : lit hosts/services/vulns/notes/loots
+    ExchangeZone <-- Report : écrit le Markdown
+    Report ..> DB : lit hosts/services/vulns/notes/loots
 ```
 
 ## 9. Les nouveaux outils (6)
@@ -326,7 +326,7 @@ classDiagram
 | `session_download` | `session_id`, `remote_path`, `local_name` | Commande meterpreter `download` ; résultat dans `share/files/` | idem |
 | `session_screenshot` | `session_id` | `screenshot` puis recopie du loot msfrpcd vers `share/files/` | session non-meterpreter |
 
-Le sixième, pour le rapport : `generate_report(workspace)` — lit
+Le sixième, pour le report : `generate_report(workspace)` — lit
 hosts, services, vulns, notes **et loots** (les loots nécessitent d'exposer
 la lecture `db.loots`, absente de la v1.1.0), agrège en Markdown daté dans
 `share/reports/`, renvoie le chemin du fichier.
@@ -347,8 +347,8 @@ remplacement (pas de rupture pour les appelants existants).
 | Choix | Pourquoi |
 |---|---|
 | Ring natif + curseur au lieu d'un journal mémoire serveur | Le bornage et la troncation sont déjà ceux de msfrpcd ; un journal maison dupliquerait l'état et violerait la politique « serveur sans état ». Coût : un dict `sid -> seq` de quelques octets. |
-| `db.loots` exposé dans `generate_report` et non comme outil séparé | Les loots n'ont d'usage pour l'agent que comme pièces jointes du rapport ; un outil de plus agrandit la surface sans usage identifié. Étiqueté « à revoir si besoin ». |
-| Rapport en Markdown (pas PDF/HTML) | Lisible par l'agent IA ET par l'humain (MarkText) ; aucune dépendance de rendu. Passage PDF = décision ultérieure. |
+| `db.loots` exposé dans `generate_report` et non comme outil séparé | Les loots n'ont d'usage pour l'agent que comme pièces jointes du report ; un outil de plus agrandit la surface sans usage identifié. Étiqueté « à revoir si besoin ». |
+| Report en Markdown (pas PDF/HTML) | Lisible par l'agent IA ET par l'humain (MarkText) ; aucune dépendance de rendu. Passage PDF = décision ultérieure. |
 | `screenshot` recopié depuis le loot msfrpcd | Le fichier naît côté msfrpcd (INV-11, exception documentée) ; l'agent ne voit jamais le chemin d'origine. |
 | ExchangeZone dans le dépôt (`~/metasploit-mcp/share/`) | Colocalisé avec le projet, sauvegardé avec lui ; `share/` ajouté au `.gitignore` (données de preuve ≠ code). |
 | Upload/download par commandes meterpreter (`write`) | Aucune API dédiée dans pymetasploit3 ni le RPC (vérifié § 6.3) ; c'est le seul chemin réel. |
@@ -357,7 +357,7 @@ remplacement (pas de rupture pour les appelants existants).
 
 - Transfert de fichiers pour les sessions **shell** (non-meterpreter) :
   étiqueté — via `run_post_module` existant si besoin.
-- Rapports PDF/HTML, rapports multi-workspaces.
+- Reports PDF/HTML, reports multi-workspaces.
 - Purge automatique de l'ExchangeZone (interdite par INV-12).
 
 *Statut de cette section : VALIDÉ par l'humain (Christophe) le 13/12/2026, après explication simplifiée bloc par bloc et feu vert explicite.*
