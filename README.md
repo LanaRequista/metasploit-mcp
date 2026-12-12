@@ -2,7 +2,7 @@
 
 A clean, easy-to-use MCP (Model Context Protocol) server that provides comprehensive Metasploit functionality without the complexity of SSE/FastAPI.
 
-> **Fork note**: extended from [sideffect263/metasploit-mcp](https://github.com/sideffect263/metasploit-mcp) with database tools, workspace management, module option inspection, pre-exploitation checks and required-option validation.
+> **Fork note**: extended from [sideffect263/metasploit-mcp](https://github.com/sideffect263/metasploit-mcp) with database tools, workspace management, module option inspection, pre-exploitation checks and required-option validation (v1.1.0), then session journal, meterpreter file actions, screenshot and workspace reports with a confined file exchange zone (v1.2.0).
 
 ## Features
 
@@ -27,6 +27,20 @@ A clean, easy-to-use MCP (Model Context Protocol) server that provides comprehen
 ### Session Management
 - `list_sessions` - List all active sessions
 - `interact_session` - Send commands to sessions and get output
+
+### Session Journal & Meterpreter Actions (new in this fork, v1.2.0)
+- `session_read_journal` - Re-read a session's accumulated output since last read (bounded 1 MB in-memory journal, `from_start` to re-read everything)
+- `session_clear_journal` - Clear a session's journal
+- `session_upload` - Upload a file from the ExchangeZone (`share/files/`) to the target
+- `session_download` - Download a file from the target into the ExchangeZone
+- `session_screenshot` - Screenshot the target (Windows targets); saved into the ExchangeZone
+
+All agent-supplied paths are resolved inside the ExchangeZone (`share/`): absolute paths, `..` and symlinks escaping it are refused.
+
+### Reports (new in this fork, v1.2.0)
+- `generate_report` - Read-only Markdown report of a workspace (hosts, services, vulns, notes, loots) written to `share/reports/`
+
+Known limitations (verified against msfrpcd 6.5.13): the msfrpcd ring-buffer RPC is dead code, so the journal is server-side and only covers commands sent through this server; `generate_payload` only produces the raw stager (pymetasploit3 ignores the format parameter — use msfvenom for binaries); `screenshot` is unsupported by the Linux meterpreter.
 
 ### Payload Generation
 - `generate_payload` - Generate payloads in various formats
