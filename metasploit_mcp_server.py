@@ -1152,7 +1152,7 @@ def exchange_zone_resolve(subdir: _Path, name: str) -> _Path:
     return resolved
 
 
-# SessionJournal (§ 8.2, patch § 12.1 VALIDÉ le 13/12/2026) :
+# SessionJournal (§ 8.2, patch § 12.1 VALIDÉ le 12/12/2026) :
 # le ring natif msfrpcd est du code mort (6.5.13) — le journal vit en
 # mémoire serveur, borné à JOURNAL_MAX_BYTES par session (troncation tête).
 JOURNAL_MAX_BYTES = 1024 * 1024  # 1 Mo par session

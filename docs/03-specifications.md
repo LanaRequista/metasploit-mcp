@@ -210,12 +210,12 @@ flowchart TD
 
 # v1.2.0 — Meterpreter riche (Actions), reports, journaux de session
 
-> **Statut : VALIDÉ par l'humain (Christophe) le 13/12/2026.**
+> **Statut : VALIDÉ par l'humain (Christophe) le 12/12/2026.**
 > Rien de ceci n'est codé. Les signatures RPC citées ont toutes été vérifiées
 > dans `/opt/metasploit/lib/msf/core/rpc/v10/` et dans pymetasploit3 1.0.4
 > (règle de la session précédente : pas d'appel deviné).
 
-## 6. Découvertes préalables (vérifiées en source, 13/12/2026)
+## 6. Découvertes préalables (vérifiées en source, 12/12/2026)
 
 ### 6.1 Il n'existe PAS de RPC « db.report » générant un document
 
@@ -232,7 +232,7 @@ l'ExchangeZone. Aucun appel RPC nouveau côté Metasploit.
 ### 6.2 Le journal de session existe déjà côté msfrpcd
 
 > **Nom** : « SessionJournal » (anciennement « journal », renommé sur
-> décision humaine du 13/12/2026 : journal était un terme flou).
+> décision humaine du 12/12/2026 : journal était un terme flou).
 
 `rpc_session.rb` expose un **ring journal natif par session** :
 - `ring_read(sid, ptr)` — lit depuis un pointeur de séquence ;
@@ -257,7 +257,7 @@ le serveur MCP doit donc le recopier dans l'ExchangeZone.
 
 ## 7. L'ExchangeZone (nouvelle entité)
 
-> **Nom** : « ExchangeZone » — validé par l'humain le 13/12/2026.
+> **Nom** : « ExchangeZone » — validé par l'humain le 12/12/2026.
 > Le terme « sandbox » (hérité du premier jet) était impropre : un sandbox
 > est un environnement d'exécution isolé, or rien ne s'exécute ici.
 > C'est une zone de passage contrôlée pour des fichiers. L'adresse
@@ -319,7 +319,7 @@ classDiagram
 ## 8 bis. Objets et méthodes — forme tableaux (complément lisible des schémas)
 
 Même contenu que le diagramme Mermaid ci-dessus, sous forme de tableaux
-de lecture rapide (demande de l'humain, 13/12/2026 : les deux formes
+de lecture rapide (demande de l'humain, 12/12/2026 : les deux formes
 cohabitent, le diagramme pour la vue d'ensemble, les tableaux pour le
 détail).
 
@@ -418,7 +418,7 @@ remplacement (pas de rupture pour les appelants existants).
 - Reports PDF/HTML, reports multi-workspaces.
 - Purge automatique de l'ExchangeZone (interdite par INV-12).
 
-*Statut de cette section : VALIDÉ par l'humain (Christophe) le 13/12/2026, après explication simplifiée bloc par bloc et feu vert explicite.*
+*Statut de cette section : VALIDÉ par l'humain (Christophe) le 12/12/2026, après explication simplifiée bloc par bloc et feu vert explicite.*
 
 ---
 
@@ -426,9 +426,9 @@ remplacement (pas de rupture pour les appelants existants).
 et reformulations. Ce document est la référence : toute évolution future
 le modifie d'abord, le code ensuite.*
 
-## 12. Retours/Patches — écarts constatés en test réel (13/12/2026)
+## 12. Retours/Patches — écarts constatés en test réel (12/12/2026)
 
-> **Statut : § 12.1 VALIDÉ par l'humain (Christophe) le 13/12/2026**
+> **Statut : § 12.1 VALIDÉ par l'humain (Christophe) le 12/12/2026**
 > (bornage 1 Mo par session, confirmé à l'oral après question sur la
 > suffisance du plafond). § 12.2 et 12.3 : étiquettes sans action.
 > § 12.4 : correctifs déjà appliqués et tracés.

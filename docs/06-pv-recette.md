@@ -1,9 +1,9 @@
 # PV de recette — v1.2.0
 
-> **Statut : PROPOSITION** — red-team mené par l'agent le 13/12/2026.
+> **Statut : PROPOSITION** — red-team mené par l'agent le 12/12/2026.
 > Les tests réels (msfrpcd) restent à exécuter. Seul l'humain écrit VALIDÉ.
 
-## Red-team — attaques menées sur le livrable v1.2.0 (13/12/2026)
+## Red-team — attaques menées sur le livrable v1.2.0 (12/12/2026)
 
 Posture : l'agent attaque son propre travail. Attaques exécutées en local
 (client RPC factice, pas de msfrpcd requis) — venv jetable, aucune
