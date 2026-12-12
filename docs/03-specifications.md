@@ -250,9 +250,15 @@ serveur ne peut pas déborder.
 Ces opérations sont des **commandes Meterpreter** passées par `write` :
 `upload <local> <remote>`, `download <remote> <local>`, `screenshot`.
 Le `screenshot` écrit un fichier sur la **machine de msfrpcd** (loot) —
-le serveur MCP doit donc le recopier dans le sandbox.
+le serveur MCP doit donc le recopier dans l'ExchangeZone.
 
-## 7. Le sandbox d'échange (nouvelle entité)
+## 7. L'ExchangeZone (nouvelle entité)
+
+> **Nom** : « ExchangeZone » — validé par l'humain le 13/12/2026.
+> Le terme « sandbox » (hérité du premier jet) était impropre : un sandbox
+> est un environnement d'exécution isolé, or rien ne s'exécute ici.
+> C'est une zone de passage contrôlée pour des fichiers. L'adresse
+> physique reste `~/metasploit-mcp/share/` (nom unix, sans espace).
 
 ```
 ~/metasploit-mcp/share/     ← créé par le serveur au démarrage si absent
@@ -260,26 +266,26 @@ le serveur MCP doit donc le recopier dans le sandbox.
 └── reports/                 ← rapports Markdown générés
 ```
 
-**Responsabilité unique** : zone d'échange de fichiers entre l'agent IA,
+**Responsabilité unique** : zone d'échange (ExchangeZone) de fichiers entre l'agent IA,
 le serveur MCP et les cibles Meterpreter. Rien d'autre ne s'y écrit.
 
 **Invariants :**
 
-- INV-10 : tout chemin fourni par l'agent est **résolu** dans le sandbox
+- INV-10 : tout chemin fourni par l'agent est **résolu** dans l'ExchangeZone
   (`Path.resolve()` + vérification de préfixe). Un chemin absolu, un `..`,
-  un lien symbolique qui sort du sandbox → **refus explicite en JSON**,
+  un lien symbolique qui sort de l'ExchangeZone → **refus explicite en JSON**,
   aucune écriture.
-- INV-11 : le serveur ne lit ni n'écrit **jamais** en dehors du sandbox,
+- INV-11 : le serveur ne lit ni n'écrit **jamais** en dehors de l'ExchangeZone,
   à une exception près : la recopie du screenshot depuis le loot de msfrpcd
   (opération interne, chemin non contrôlable par l'agent).
-- INV-12 : le sandbox n'est jamais supprimé ni purgé automatiquement ;
+- INV-12 : l'ExchangeZone n'est jamais supprimée ni purgée automatiquement ;
   c'est un acte humain volontaire (données de preuve d'un test d'intrusion).
 
 ## 8. Diagramme des relations — v1.2.0
 
 ```mermaid
 classDiagram
-    class Sandbox {
+    class ExchangeZone {
         +sous-répertoires figés : files/ et reports/
         -resolve(nom) Path | Refus(INV-10)
     }
@@ -302,8 +308,8 @@ classDiagram
     MsfRpcClient --> SessionBuffer : ring_read/ring_last
     MsfRpcClient --> MeterpreterOutils : write/read meterpreter
     MsfRpcClient --> Rapport : lectures db.*
-    Sandbox <-- MeterpreterOutils : résout les chemins (INV-10)
-    Sandbox <-- Rapport : écrit le Markdown
+    ExchangeZone <-- MeterpreterOutils : résout les chemins (INV-10)
+    ExchangeZone <-- Rapport : écrit le Markdown
     Rapport ..> DB : lit hosts/services/vulns/notes/loots
 ```
 
@@ -313,7 +319,7 @@ classDiagram
 |---|---|---|---|
 | `session_read_buffer` | `session_id`, `from_start?` | Lit la sortie accumulée de la session via le ring natif, depuis le curseur (ou depuis 0 si `from_start`) | session inexistante |
 | `session_clear_buffer` | `session_id` | `ring_clear` + remise du curseur à 0 | session inexistante |
-| `session_upload` | `session_id`, `local_name`, `remote_path` | Commande meterpreter `upload` ; `local_name` résolu dans le sandbox | chemin hors sandbox (INV-10), session non-meterpreter |
+| `session_upload` | `session_id`, `local_name`, `remote_path` | Commande meterpreter `upload` ; `local_name` résolu dans l'ExchangeZone | chemin hors ExchangeZone (INV-10), session non-meterpreter |
 | `session_download` | `session_id`, `remote_path`, `local_name` | Commande meterpreter `download` ; résultat dans `share/files/` | idem |
 | `session_screenshot` | `session_id` | `screenshot` puis recopie du loot msfrpcd vers `share/files/` | session non-meterpreter |
 
@@ -341,7 +347,7 @@ remplacement (pas de rupture pour les appelants existants).
 | `db.loots` exposé dans `generate_report` et non comme outil séparé | Les loots n'ont d'usage pour l'agent que comme pièces jointes du rapport ; un outil de plus agrandit la surface sans usage identifié. Étiqueté « à revoir si besoin ». |
 | Rapport en Markdown (pas PDF/HTML) | Lisible par l'agent IA ET par l'humain (MarkText) ; aucune dépendance de rendu. Passage PDF = décision ultérieure. |
 | `screenshot` recopié depuis le loot msfrpcd | Le fichier naît côté msfrpcd (INV-11, exception documentée) ; l'agent ne voit jamais le chemin d'origine. |
-| Sandbox dans le dépôt (`~/metasploit-mcp/share/`) | Colocalisé avec le projet, sauvegardé avec lui ; `share/` ajouté au `.gitignore` (données de preuve ≠ code). |
+| ExchangeZone dans le dépôt (`~/metasploit-mcp/share/`) | Colocalisé avec le projet, sauvegardé avec lui ; `share/` ajouté au `.gitignore` (données de preuve ≠ code). |
 | Upload/download par commandes meterpreter (`write`) | Aucune API dédiée dans pymetasploit3 ni le RPC (vérifié § 6.3) ; c'est le seul chemin réel. |
 
 ## 11. Ce que la v1.2.0 ne couvre toujours pas
@@ -349,7 +355,7 @@ remplacement (pas de rupture pour les appelants existants).
 - Transfert de fichiers pour les sessions **shell** (non-meterpreter) :
   étiqueté — via `run_post_module` existant si besoin.
 - Rapports PDF/HTML, rapports multi-workspaces.
-- Purge automatique du sandbox (interdite par INV-12).
+- Purge automatique de l'ExchangeZone (interdite par INV-12).
 
 *Statut de cette section : VALIDÉ par l'humain (Christophe) le 13/12/2026, après explication simplifiée bloc par bloc et feu vert explicite.*
 
