@@ -316,6 +316,64 @@ classDiagram
     Report ..> DB : lit hosts/services/vulns/notes/loots
 ```
 
+## 8 bis. Objets et méthodes — forme tableaux (complément lisible des schémas)
+
+Même contenu que le diagramme Mermaid ci-dessus, sous forme de tableaux
+de lecture rapide (demande de l'humain, 13/12/2026 : les deux formes
+cohabitent, le diagramme pour la vue d'ensemble, les tableaux pour le
+détail).
+
+### 8.1 ExchangeZone — la zone de passage des fichiers
+
+**Responsabilité unique** : recevoir et servir tous les fichiers, rien d'autre.
+
+| Élément | Rôle |
+|---|---|
+| Attribut `files/` | Fichiers échangés avec les cibles (screenshots inclus) |
+| Attribut `reports/` | Reports Markdown générés |
+| Méthode `résoudre(nom)` | Traduit un nom donné par l'agent en chemin réel DANS la zone ; refus si `..`, chemin absolu ou lien sortant (INV-10) |
+| Méthode `créer()` | Construit l'arborescence au démarrage du serveur si absente |
+
+Invariants : INV-10 (rien ne sort de la zone), INV-11 (une seule exception :
+recopie interne du screenshot depuis le loot msfrpcd), INV-12 (jamais de
+purge automatique).
+
+### 8.2 SessionJournal — le journal par session
+
+**Responsabilité unique** : relire la sortie d'une session sans y renvoyer
+de commande. Appuyé sur le ring natif msfrpcd — il ne stocke rien lui-même.
+
+| Élément | Rôle |
+|---|---|
+| Attribut `curseur` | Dictionnaire `id_session → dernier numéro lu` (le seul état du serveur) |
+| Méthode `lire(id_session, from_start?)` | Lit le ring depuis le curseur (ou depuis 0), avance le curseur |
+| Méthode `effacer(id_session)` | `ring_clear` + remise du curseur à 0 |
+| Règle de vie | Le curseur disparaît avec la session (INV-13) |
+
+Invariant : INV-14 — deux lectures successives sans commande entre les
+deux ne renvoient pas deux fois la même sortie.
+
+### 8.3 MeterpreterActions — les actions sur la machine contrôlée
+
+**Responsabilité unique** : transférer fichiers et capturer l'écran, via
+les commandes Meterpreter.
+
+| Méthode | Signature | Effet |
+|---|---|---|
+| `upload` | `session_id, local_name, remote_path` | Dépose un fichier de `files/` sur la cible — refus si chemin hors zone ou session non-Meterpreter |
+| `download` | `session_id, remote_path, local_name` | Ramène un fichier de la cible dans `files/` |
+| `screenshot` | `session_id` | Capture l'écran, recopie du loot msfrpcd vers `files/` |
+
+### 8.4 Report — le bilan de fin de test
+
+**Responsabilité unique** : agréger la base en un document. Lecture
+seule (INV-15).
+
+| Élément | Rôle |
+|---|---|
+| Méthode `générer(workspace)` | Lit hosts, services, vulns, notes, loots → écrit `reports/report-<workspace>-<date>.md` |
+| Dépendances | Consulte la DB Metasploit (lectures existantes), écrit dans l'ExchangeZone |
+
 ## 9. Les nouveaux outils (6)
 
 | Outil | Signature | Ce qu'il fait | Refus si |
