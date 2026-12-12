@@ -208,6 +208,153 @@ flowchart TD
 
 ---
 
+# Proposition v1.2.0 — Meterpreter riche, rapports, buffers de session
+
+> **Statut : VALIDÉ par l'humain (Christophe) le 13/12/2026.**
+> Rien de ceci n'est codé. Les signatures RPC citées ont toutes été vérifiées
+> dans `/opt/metasploit/lib/msf/core/rpc/v10/` et dans pymetasploit3 1.0.4
+> (règle de la session précédente : pas d'appel deviné).
+
+## 6. Découvertes préalables (vérifiées en source, 13/12/2026)
+
+### 6.1 Il n'existe PAS de RPC « db.report » générant un document
+
+`rpc_db.rb` expose uniquement :
+- des **écritures** ciblées : `report_host`, `report_service`, `report_client`,
+  `report_note`, `report_vuln`, `report_event`, `report_loot` ;
+- des **lectures** : hosts, services, vulns, notes, events, loots.
+
+L'hypothèse « rapports db.report » du journal de session était donc une
+supposition. Conséquence de modélisation : le rapport est un **outil côté
+serveur MCP** qui agrège les lectures existantes et écrit un Markdown dans le
+sandbox. Aucun appel RPC nouveau côté Metasploit.
+
+### 6.2 Le buffer de session existe déjà côté msfrpcd
+
+`rpc_session.rb` expose un **ring buffer natif par session** :
+- `ring_read(sid, ptr)` — lit depuis un pointeur de séquence ;
+- `ring_last(sid)` — dernier numéro de séquence ;
+- `ring_clear(sid)`, `ring_put(sid, data)` ;
+- `meterpreter_read/write`, `shell_read/write` pour les aller-retours.
+
+pymetasploit3 1.0.4 l'enveloppe dans `SessionRing` (méthodes `read(seq)`,
+`last`, `clear`) accessible par `session.ring`.
+
+Conséquence de modélisation : le serveur MCP ne stocke **pas** la sortie en
+mémoire. Il ne conserve qu'un **curseur** (dernier seq lu) par session.
+Le bornage est celui de msfrpcd lui-même (troncation tête native) : le
+serveur ne peut pas déborder.
+
+### 6.3 pymetasploit3 n'a aucun helper upload/download/screenshot
+
+Ces opérations sont des **commandes Meterpreter** passées par `write` :
+`upload <local> <remote>`, `download <remote> <local>`, `screenshot`.
+Le `screenshot` écrit un fichier sur la **machine de msfrpcd** (loot) —
+le serveur MCP doit donc le recopier dans le sandbox.
+
+## 7. Le sandbox d'échange (nouvelle entité)
+
+```
+~/metasploit-mcp/share/     ← créé par le serveur au démarrage si absent
+├── files/                   ← upload/download de fichiers
+└── reports/                 ← rapports Markdown générés
+```
+
+**Responsabilité unique** : zone d'échange de fichiers entre l'agent IA,
+le serveur MCP et les cibles Meterpreter. Rien d'autre ne s'y écrit.
+
+**Invariants :**
+
+- INV-10 : tout chemin fourni par l'agent est **résolu** dans le sandbox
+  (`Path.resolve()` + vérification de préfixe). Un chemin absolu, un `..`,
+  un lien symbolique qui sort du sandbox → **refus explicite en JSON**,
+  aucune écriture.
+- INV-11 : le serveur ne lit ni n'écrit **jamais** en dehors du sandbox,
+  à une exception près : la recopie du screenshot depuis le loot de msfrpcd
+  (opération interne, chemin non contrôlable par l'agent).
+- INV-12 : le sandbox n'est jamais supprimé ni purgé automatiquement ;
+  c'est un acte humain volontaire (données de preuve d'un test d'intrusion).
+
+## 8. Diagramme des relations — v1.2.0
+
+```mermaid
+classDiagram
+    class Sandbox {
+        +sous-répertoires figés : files/ et reports/
+        -resolve(nom) Path | Refus(INV-10)
+    }
+    class SessionBuffer {
+        -curseur : dict~sid -> seq~ "dernier seq lu"
+        +lire(sid) : sortie depuis cursor, puis maj
+        +rembobiner(sid) : relecture depuis 0
+        +effacer(sid) : ring_clear + cursor=0
+        -meurt avec la session (INV-13)
+    }
+    class MeterpreterOutils {
+        +upload(sid, local, distant)
+        +download(sid, distant, local)
+        +screenshot(sid) -> fichiers dans share/files/
+    }
+    class Rapport {
+        +generer(workspace) -> share/reports/rapport-WS-date.md
+        -agrège hosts/services/vulns/notes/loots
+    }
+    MsfRpcClient --> SessionBuffer : ring_read/ring_last
+    MsfRpcClient --> MeterpreterOutils : write/read meterpreter
+    MsfRpcClient --> Rapport : lectures db.*
+    Sandbox <-- MeterpreterOutils : résout les chemins (INV-10)
+    Sandbox <-- Rapport : écrit le Markdown
+    Rapport ..> DB : lit hosts/services/vulns/notes/loots
+```
+
+## 9. Les nouveaux outils (5)
+
+| Outil | Signature | Ce qu'il fait | Refus si |
+|---|---|---|---|
+| `session_read_buffer` | `session_id`, `from_start?` | Lit la sortie accumulée de la session via le ring natif, depuis le curseur (ou depuis 0 si `from_start`) | session inexistante |
+| `session_clear_buffer` | `session_id` | `ring_clear` + remise du curseur à 0 | session inexistante |
+| `session_upload` | `session_id`, `local_name`, `remote_path` | Commande meterpreter `upload` ; `local_name` résolu dans le sandbox | chemin hors sandbox (INV-10), session non-meterpreter |
+| `session_download` | `session_id`, `remote_path`, `local_name` | Commande meterpreter `download` ; résultat dans `share/files/` | idem |
+| `session_screenshot` | `session_id` | `screenshot` puis recopie du loot msfrpcd vers `share/files/` | session non-meterpreter |
+
+Et **un sixième pour le rapport** : `generate_report(workspace)` — lit
+hosts, services, vulns, notes **et loots** (les loots nécessitent d'exposer
+la lecture `db.loots`, absente de la v1.1.0), agrège en Markdown daté dans
+`share/reports/`, renvoie le chemin du fichier.
+
+`interact_session` actuel est **conservé tel quel** : l'aller-retour simple
+reste le mode par défaut ; le buffer est une lecture complémentaire, pas un
+remplacement (pas de rupture pour les appelants existants).
+
+## 10. Invariants et justifications v1.2.0
+
+- INV-13 : le curseur d'une session disparaît avec elle — pas de fuite
+  d'état entre sessions. (Le ring natif meurt avec la session de toute façon.)
+- INV-14 : `session_read_buffer` est **idempotent** par défaut : deux appels
+  successifs sans nouvelle commande ne renvoient pas deux fois la même
+  sortie (le curseur avance). `from_start=true` seul re-relit l'historique.
+- INV-15 : `generate_report` ne **modifie jamais** la base : lectures seules.
+
+| Choix | Pourquoi |
+|---|---|
+| Ring natif + curseur au lieu d'un buffer mémoire serveur | Le bornage et la troncation sont déjà ceux de msfrpcd ; un buffer maison dupliquerait l'état et violerait la politique « serveur sans état ». Coût : un dict `sid -> seq` de quelques octets. |
+| `db.loots` exposé dans `generate_report` et non comme outil séparé | Les loots n'ont d'usage pour l'agent que comme pièces jointes du rapport ; un outil de plus agrandit la surface sans usage identifié. Étiqueté « à revoir si besoin ». |
+| Rapport en Markdown (pas PDF/HTML) | Lisible par l'agent IA ET par l'humain (MarkText) ; aucune dépendance de rendu. Passage PDF = décision ultérieure. |
+| `screenshot` recopié depuis le loot msfrpcd | Le fichier naît côté msfrpcd (INV-11, exception documentée) ; l'agent ne voit jamais le chemin d'origine. |
+| Sandbox dans le dépôt (`~/metasploit-mcp/share/`) | Colocalisé avec le projet, sauvegardé avec lui ; `share/` ajouté au `.gitignore` (données de preuve ≠ code). |
+| Upload/download par commandes meterpreter (`write`) | Aucune API dédiée dans pymetasploit3 ni le RPC (vérifié § 6.3) ; c'est le seul chemin réel. |
+
+## 11. Ce que la v1.2.0 ne couvre toujours pas
+
+- Transfert de fichiers pour les sessions **shell** (non-meterpreter) :
+  étiqueté — via `run_post_module` existant si besoin.
+- Rapports PDF/HTML, rapports multi-workspaces.
+- Purge automatique du sandbox (interdite par INV-12).
+
+*Statut de cette section : VALIDÉ par l'humain (Christophe) le 13/12/2026, après explication simplifiée bloc par bloc et feu vert explicite.*
+
+---
+
 *Statut : VALIDÉ par l'humain (Christophe) le 12/12/2026 après relecture
 et reformulations. Ce document est la référence : toute évolution future
 le modifie d'abord, le code ensuite.*
