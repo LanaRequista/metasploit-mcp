@@ -283,6 +283,110 @@ async def handle_list_tools() -> List[Tool]:
             }
         ),
         Tool(
+            name="get_module_options",
+            description="Get detailed info and options for any Metasploit module (exploit, auxiliary, post, payload)",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "module_type": {
+                        "type": "string",
+                        "enum": ["exploit", "auxiliary", "post", "payload"],
+                        "description": "Type of the module"
+                    },
+                    "module_name": {
+                        "type": "string",
+                        "description": "Name of the module (e.g., 'scanner/smb/smb_version')"
+                    }
+                },
+                "required": ["module_type", "module_name"]
+            }
+        ),
+        Tool(
+            name="check_exploit",
+            description="Run the check function of an exploit module to see if the target is vulnerable, without exploiting it",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "exploit_name": {
+                        "type": "string",
+                        "description": "Name of the exploit module"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Target host/IP address (RHOSTS)"
+                    },
+                    "options": {
+                        "type": "object",
+                        "description": "Additional exploit options"
+                    }
+                },
+                "required": ["exploit_name", "target"]
+            }
+        ),
+        Tool(
+            name="list_workspaces",
+            description="List all Metasploit database workspaces",
+            inputSchema={"type": "object", "properties": {}}
+        ),
+        Tool(
+            name="switch_workspace",
+            description="Switch the active Metasploit database workspace",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "workspace": {
+                        "type": "string",
+                        "description": "Name of the workspace to switch to (created if missing)"
+                    }
+                },
+                "required": ["workspace"]
+            }
+        ),
+        Tool(
+            name="db_hosts",
+            description="List hosts recorded in the Metasploit database for a workspace",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "Workspace name (default: default)"},
+                    "limit": {"type": "integer", "description": "Max results (default: 50)"}
+                }
+            }
+        ),
+        Tool(
+            name="db_services",
+            description="List services recorded in the Metasploit database for a workspace",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "Workspace name (default: default)"},
+                    "limit": {"type": "integer", "description": "Max results (default: 50)"}
+                }
+            }
+        ),
+        Tool(
+            name="db_vulns",
+            description="List vulnerabilities recorded in the Metasploit database for a workspace",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "Workspace name (default: default)"},
+                    "limit": {"type": "integer", "description": "Max results (default: 50)"}
+                }
+            }
+        ),
+        Tool(
+            name="db_notes",
+            description="List notes recorded in the Metasploit database for a workspace",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "Workspace name (default: default)"},
+                    "limit": {"type": "integer", "description": "Max results (default: 50)"}
+                }
+            }
+        ),
+        Tool(
             name="run_post_module",
             description="Run a post-exploitation module on a session",
             inputSchema={
@@ -339,6 +443,22 @@ async def handle_call_tool(name: str, arguments: Dict[str, Any]) -> List[TextCon
             result = await asyncio.wait_for(stop_job(client, arguments), timeout=timeout)
         elif name == "run_post_module":
             result = await asyncio.wait_for(run_post_module(client, arguments), timeout=timeout)
+        elif name == "get_module_options":
+            result = await asyncio.wait_for(get_module_options(client, arguments), timeout=timeout)
+        elif name == "check_exploit":
+            result = await asyncio.wait_for(check_exploit(client, arguments), timeout=timeout)
+        elif name == "list_workspaces":
+            result = await asyncio.wait_for(list_workspaces(client, arguments), timeout=timeout)
+        elif name == "switch_workspace":
+            result = await asyncio.wait_for(switch_workspace(client, arguments), timeout=timeout)
+        elif name == "db_hosts":
+            result = await asyncio.wait_for(db_hosts(client, arguments), timeout=timeout)
+        elif name == "db_services":
+            result = await asyncio.wait_for(db_services(client, arguments), timeout=timeout)
+        elif name == "db_vulns":
+            result = await asyncio.wait_for(db_vulns(client, arguments), timeout=timeout)
+        elif name == "db_notes":
+            result = await asyncio.wait_for(db_notes(client, arguments), timeout=timeout)
         else:
             result = [TextContent(type="text", text=f"Unknown tool: {name}")]
             
@@ -473,7 +593,14 @@ async def run_exploit(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextCo
             # Set additional options
             for key, value in options.items():
                 exploit[key] = value
-                
+
+            # Validate required options before executing
+            missing = [opt for opt in _required_options(exploit)
+                       if opt not in ('RHOSTS', 'LHOST', 'LPORT')
+                       and exploit.option_defined(opt) and not exploit[opt]]
+            if missing:
+                raise ValueError(f"Missing required options: {', '.join(missing)}. Use get_module_options for details.")
+
             # Set payload
             payload = client.modules.use('payload', payload_name)
             payload['LHOST'] = lhost
@@ -743,6 +870,136 @@ async def run_post_module(client: MsfRpcClient, args: Dict[str, Any]) -> List[Te
         
     except Exception as e:
         return [TextContent(type="text", text=f"Error running post module: {e}")]
+
+def _required_options(module) -> List[str]:
+    """Return the list of required option names for a module"""
+    required = []
+    try:
+        for opt_name, opt_info in module.options.items():
+            if opt_info.get('required', False) and opt_info.get('default', '') in ('', None):
+                required.append(opt_name)
+    except Exception:
+        pass
+    return required
+
+async def get_module_options(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    """Get detailed info and options for any module type"""
+    module_type = args["module_type"]
+    module_name = args["module_name"]
+
+    try:
+        def _get_info():
+            mod = client.modules.use(module_type, module_name)
+            info = {
+                "name": module_name,
+                "type": module_type,
+                "description": getattr(mod, 'description', 'No description available'),
+                "options": {},
+                "required_options": _required_options(mod)
+            }
+            try:
+                for opt_name, opt_info in mod.options.items():
+                    info["options"][opt_name] = {
+                        "required": opt_info.get('required', False),
+                        "default": opt_info.get('default', ''),
+                        "description": opt_info.get('desc', ''),
+                        "type": opt_info.get('type', '')
+                    }
+            except Exception:
+                pass
+            if module_type == 'exploit':
+                info["targets"] = getattr(mod, 'targets', [])
+                info["payloads"] = getattr(mod, 'payloads', [])
+            return info
+
+        info = await asyncio.to_thread(_get_info)
+        return [TextContent(type="text", text=json.dumps(info, indent=2))]
+
+    except Exception as e:
+        return [TextContent(type="text", text=f"Error getting module options: {e}")]
+
+async def check_exploit(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    """Run module check without exploiting"""
+    exploit_name = args["exploit_name"]
+    target = args["target"]
+    options = args.get("options", {})
+
+    try:
+        def _check():
+            exploit = client.modules.use('exploit', exploit_name)
+            exploit['RHOSTS'] = target
+            for key, value in options.items():
+                exploit[key] = value
+            opts = {k: exploit[k] for k in exploit.options
+                    if exploit.option_defined(k) and exploit[k] not in (None, '')}
+            return client.call('module.check', ['exploit', exploit_name, opts])
+
+        result = await asyncio.to_thread(_check)
+
+        # Normalize RPC check result
+        if isinstance(result, dict):
+            message = result.get('message', result)
+            code = result.get('code', '')
+        else:
+            message = result
+            code = ''
+        return [TextContent(type="text", text=json.dumps({
+            "exploit": exploit_name,
+            "target": target,
+            "check_code": code,
+            "result": message if not isinstance(message, (dict, list)) else json.dumps(message)
+        }, indent=2))]
+
+    except Exception as e:
+        return [TextContent(type="text", text=f"Error checking exploit: {e} (note: not all exploits implement check)")]
+
+async def list_workspaces(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    """List all database workspaces"""
+    try:
+        def _list():
+            return client.call('db.workspaces', [])
+        workspaces = await asyncio.to_thread(_list)
+        return [TextContent(type="text", text=json.dumps(workspaces, indent=2, default=str))]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Error listing workspaces: {e} (is the Metasploit database initialized? run 'msfdb init')")]
+
+async def switch_workspace(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    """Switch active database workspace"""
+    workspace = args["workspace"]
+    try:
+        def _switch():
+            return client.call('db.workspace', [workspace])
+        result = await asyncio.to_thread(_switch)
+        return [TextContent(type="text", text=json.dumps({
+            "status": "success",
+            "workspace": workspace,
+            "result": result if not isinstance(result, (dict, list)) else json.dumps(result, default=str)
+        }, indent=2))]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Error switching workspace: {e}")]
+
+async def _db_query(client: MsfRpcClient, method: str, args: Dict[str, Any]) -> List[TextContent]:
+    workspace = args.get("workspace", "default")
+    limit = args.get("limit", 50)
+    try:
+        def _query():
+            return client.call(method, [workspace, limit, 0])
+        rows = await asyncio.to_thread(_query)
+        return [TextContent(type="text", text=json.dumps(rows, indent=2, default=str))]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Error querying {method}: {e} (is the Metasploit database initialized? run 'msfdb init')")]
+
+async def db_hosts(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    return await _db_query(client, 'db.hosts', args)
+
+async def db_services(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    return await _db_query(client, 'db.services', args)
+
+async def db_vulns(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    return await _db_query(client, 'db.vulns', args)
+
+async def db_notes(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    return await _db_query(client, 'db.notes', args)
 
 async def main():
     """Main entry point"""

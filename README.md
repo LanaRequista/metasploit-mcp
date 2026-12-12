@@ -2,6 +2,8 @@
 
 A clean, easy-to-use MCP (Model Context Protocol) server that provides comprehensive Metasploit functionality without the complexity of SSE/FastAPI.
 
+> **Fork note**: extended from [sideffect263/metasploit-mcp](https://github.com/sideffect263/metasploit-mcp) with database tools, workspace management, module option inspection, pre-exploitation checks and required-option validation.
+
 ## Features
 
 - **Simple Setup**: Pure MCP implementation using stdio transport
@@ -33,6 +35,22 @@ A clean, easy-to-use MCP (Model Context Protocol) server that provides comprehen
 ### Job Management
 - `list_jobs` - List active background jobs
 - `stop_job` - Stop running jobs
+
+### Module Inspection & Pre-exploitation (new in this fork)
+- `get_module_options` - Detailed info and options for any module type (exploit, auxiliary, post, payload), with required options highlighted
+- `check_exploit` - Run an exploit's `check` against a target without exploiting it (not all exploits implement check)
+
+### Database & Workspaces (new in this fork)
+Requires the Metasploit database to be initialized (`msfdb init`).
+- `list_workspaces` - List all database workspaces
+- `switch_workspace` - Switch the active workspace
+- `db_hosts` - List recorded hosts
+- `db_services` - List recorded services
+- `db_vulns` - List recorded vulnerabilities
+- `db_notes` - List recorded notes
+
+### Safety improvements (new in this fork)
+- `run_exploit` validates required module options before executing and returns an explicit error listing what is missing
 
 ## Prerequisites
 
