@@ -201,14 +201,14 @@ flowchart TD
 
 ## 5. Ce que ce modèle ne couvre pas (étiqueté, pas caché)
 
-- **Meterpreter riche** (upload/download, screenshot) : pas modélisé, pas codé. À modéliser AVANT toute implémentation.
-- **Rapports** (`db.report`) : idem — point d'entrée identifié, signatures à vérifier dans rpc_db.rb avant code.
-- **Multi-sessions interactives** avec buffer : `interact_session` est un aller-retour simple ; un vrai flux modéliserait un objet Buffer par session.
+- **Meterpreter riche** (upload/download, screenshot) : pas modélisé, pas codé. À modéliser AVANT toute implémentation. → couvert en v1.2.0 (§ 6-11).
+- **Rapports** (`db.report`) : idem — point d'entrée identifié, signatures à vérifier dans rpc_db.rb avant code. → couvert en v1.2.0 (§ 6-11).
+- **Multi-sessions interactives** avec journal : `interact_session` est un aller-retour simple ; un vrai flux modéliserait un objet journal par session. → couvert en v1.2.0 (§ 6-11, SessionJournal).
 - **Concurrentité** : INV-1 (connexion unique) n'est pas thread-safe documentée ; si deux tools tournent en parallèle sur la même connexion, comportement non garanti par pymetasploit3. À documenter/verrouiller si besoin.
 
 ---
 
-# Proposition v1.2.0 — Meterpreter riche, rapports, buffers de session
+# v1.2.0 — Meterpreter riche (Actions), rapports, journaux de session
 
 > **Statut : VALIDÉ par l'humain (Christophe) le 13/12/2026.**
 > Rien de ceci n'est codé. Les signatures RPC citées ont toutes été vérifiées
@@ -229,9 +229,12 @@ supposition. Conséquence de modélisation : le rapport est un **outil côté
 serveur MCP** qui agrège les lectures existantes et écrit un Markdown dans
 l'ExchangeZone. Aucun appel RPC nouveau côté Metasploit.
 
-### 6.2 Le buffer de session existe déjà côté msfrpcd
+### 6.2 Le journal de session existe déjà côté msfrpcd
 
-`rpc_session.rb` expose un **ring buffer natif par session** :
+> **Nom** : « SessionJournal » (anciennement « journal », renommé sur
+> décision humaine du 13/12/2026 : journal était un terme flou).
+
+`rpc_session.rb` expose un **ring journal natif par session** :
 - `ring_read(sid, ptr)` — lit depuis un pointeur de séquence ;
 - `ring_last(sid)` — dernier numéro de séquence ;
 - `ring_clear(sid)`, `ring_put(sid, data)` ;
@@ -289,14 +292,14 @@ classDiagram
         +sous-répertoires figés : files/ et reports/
         -resolve(nom) Path | Refus(INV-10)
     }
-    class SessionBuffer {
+    class SessionJournal {
         -curseur : dict~sid -> seq~ "dernier seq lu"
         +lire(sid) : sortie depuis cursor, puis maj
         +rembobiner(sid) : relecture depuis 0
         +effacer(sid) : ring_clear + cursor=0
         -meurt avec la session (INV-13)
     }
-    class MeterpreterOutils {
+    class MeterpreterActions {
         +upload(sid, local, distant)
         +download(sid, distant, local)
         +screenshot(sid) -> fichiers dans share/files/
@@ -305,45 +308,45 @@ classDiagram
         +generer(workspace) -> share/reports/rapport-WS-date.md
         -agrège hosts/services/vulns/notes/loots
     }
-    MsfRpcClient --> SessionBuffer : ring_read/ring_last
-    MsfRpcClient --> MeterpreterOutils : write/read meterpreter
+    MsfRpcClient --> SessionJournal : ring_read/ring_last
+    MsfRpcClient --> MeterpreterActions : write/read meterpreter
     MsfRpcClient --> Rapport : lectures db.*
-    ExchangeZone <-- MeterpreterOutils : résout les chemins (INV-10)
+    ExchangeZone <-- MeterpreterActions : résout les chemins (INV-10)
     ExchangeZone <-- Rapport : écrit le Markdown
     Rapport ..> DB : lit hosts/services/vulns/notes/loots
 ```
 
-## 9. Les nouveaux outils (5)
+## 9. Les nouveaux outils (6)
 
 | Outil | Signature | Ce qu'il fait | Refus si |
 |---|---|---|---|
-| `session_read_buffer` | `session_id`, `from_start?` | Lit la sortie accumulée de la session via le ring natif, depuis le curseur (ou depuis 0 si `from_start`) | session inexistante |
-| `session_clear_buffer` | `session_id` | `ring_clear` + remise du curseur à 0 | session inexistante |
+| `session_read_journal` | `session_id`, `from_start?` | Lit la sortie accumulée de la session via le ring natif, depuis le curseur (ou depuis 0 si `from_start`) | session inexistante |
+| `session_clear_journal` | `session_id` | `ring_clear` + remise du curseur à 0 | session inexistante |
 | `session_upload` | `session_id`, `local_name`, `remote_path` | Commande meterpreter `upload` ; `local_name` résolu dans l'ExchangeZone | chemin hors ExchangeZone (INV-10), session non-meterpreter |
 | `session_download` | `session_id`, `remote_path`, `local_name` | Commande meterpreter `download` ; résultat dans `share/files/` | idem |
 | `session_screenshot` | `session_id` | `screenshot` puis recopie du loot msfrpcd vers `share/files/` | session non-meterpreter |
 
-Et **un sixième pour le rapport** : `generate_report(workspace)` — lit
+Le sixième, pour le rapport : `generate_report(workspace)` — lit
 hosts, services, vulns, notes **et loots** (les loots nécessitent d'exposer
 la lecture `db.loots`, absente de la v1.1.0), agrège en Markdown daté dans
 `share/reports/`, renvoie le chemin du fichier.
 
 `interact_session` actuel est **conservé tel quel** : l'aller-retour simple
-reste le mode par défaut ; le buffer est une lecture complémentaire, pas un
+reste le mode par défaut ; le journal est une lecture complémentaire, pas un
 remplacement (pas de rupture pour les appelants existants).
 
 ## 10. Invariants et justifications v1.2.0
 
 - INV-13 : le curseur d'une session disparaît avec elle — pas de fuite
   d'état entre sessions. (Le ring natif meurt avec la session de toute façon.)
-- INV-14 : `session_read_buffer` est **idempotent** par défaut : deux appels
+- INV-14 : `session_read_journal` est **idempotent** par défaut : deux appels
   successifs sans nouvelle commande ne renvoient pas deux fois la même
   sortie (le curseur avance). `from_start=true` seul re-relit l'historique.
 - INV-15 : `generate_report` ne **modifie jamais** la base : lectures seules.
 
 | Choix | Pourquoi |
 |---|---|
-| Ring natif + curseur au lieu d'un buffer mémoire serveur | Le bornage et la troncation sont déjà ceux de msfrpcd ; un buffer maison dupliquerait l'état et violerait la politique « serveur sans état ». Coût : un dict `sid -> seq` de quelques octets. |
+| Ring natif + curseur au lieu d'un journal mémoire serveur | Le bornage et la troncation sont déjà ceux de msfrpcd ; un journal maison dupliquerait l'état et violerait la politique « serveur sans état ». Coût : un dict `sid -> seq` de quelques octets. |
 | `db.loots` exposé dans `generate_report` et non comme outil séparé | Les loots n'ont d'usage pour l'agent que comme pièces jointes du rapport ; un outil de plus agrandit la surface sans usage identifié. Étiqueté « à revoir si besoin ». |
 | Rapport en Markdown (pas PDF/HTML) | Lisible par l'agent IA ET par l'humain (MarkText) ; aucune dépendance de rendu. Passage PDF = décision ultérieure. |
 | `screenshot` recopié depuis le loot msfrpcd | Le fichier naît côté msfrpcd (INV-11, exception documentée) ; l'agent ne voit jamais le chemin d'origine. |
