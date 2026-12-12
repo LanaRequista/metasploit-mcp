@@ -407,6 +407,76 @@ async def handle_list_tools() -> List[Tool]:
                 },
                 "required": ["module_name", "session_id"]
             }
+        ),
+        Tool(
+            name="session_read_journal",
+            description="Read accumulated output of a session since last read (journal cursor). Set from_start=true to re-read everything",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "integer", "description": "Target session ID"},
+                    "from_start": {"type": "boolean", "description": "Read from the beginning (default: from last read)"}
+                },
+                "required": ["session_id"]
+            }
+        ),
+        Tool(
+            name="session_clear_journal",
+            description="Clear the journal (ring buffer) of a session and reset the read cursor",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "integer", "description": "Target session ID"}
+                },
+                "required": ["session_id"]
+            }
+        ),
+        Tool(
+            name="session_upload",
+            description="Upload a file from the ExchangeZone (share/files/) to the target machine via a Meterpreter session",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "integer", "description": "Target Meterpreter session ID"},
+                    "local_name": {"type": "string", "description": "File name in the ExchangeZone files/ directory"},
+                    "remote_path": {"type": "string", "description": "Destination path on the target machine"}
+                },
+                "required": ["session_id", "local_name", "remote_path"]
+            }
+        ),
+        Tool(
+            name="session_download",
+            description="Download a file from the target machine into the ExchangeZone (share/files/) via a Meterpreter session",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "integer", "description": "Target Meterpreter session ID"},
+                    "remote_path": {"type": "string", "description": "Path of the file on the target machine"},
+                    "local_name": {"type": "string", "description": "Name to save as in the ExchangeZone files/ directory"}
+                },
+                "required": ["session_id", "remote_path", "local_name"]
+            }
+        ),
+        Tool(
+            name="session_screenshot",
+            description="Take a screenshot of the target machine via a Meterpreter session; saved into the ExchangeZone files/ directory",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "integer", "description": "Target Meterpreter session ID"}
+                },
+                "required": ["session_id"]
+            }
+        ),
+        Tool(
+            name="generate_report",
+            description="Generate a Markdown report of a workspace (hosts, services, vulns, notes, loots) into the ExchangeZone share/reports/ directory. Read-only on the database",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "Workspace name (default: default)"}
+                }
+            }
         )
     ]
 
@@ -459,6 +529,18 @@ async def handle_call_tool(name: str, arguments: Dict[str, Any]) -> List[TextCon
             result = await asyncio.wait_for(db_vulns(client, arguments), timeout=timeout)
         elif name == "db_notes":
             result = await asyncio.wait_for(db_notes(client, arguments), timeout=timeout)
+        elif name == "session_read_journal":
+            result = await asyncio.wait_for(session_read_journal(client, arguments), timeout=timeout)
+        elif name == "session_clear_journal":
+            result = await asyncio.wait_for(session_clear_journal(client, arguments), timeout=timeout)
+        elif name == "session_upload":
+            result = await asyncio.wait_for(session_upload(client, arguments), timeout=timeout)
+        elif name == "session_download":
+            result = await asyncio.wait_for(session_download(client, arguments), timeout=timeout)
+        elif name == "session_screenshot":
+            result = await asyncio.wait_for(session_screenshot(client, arguments), timeout=timeout)
+        elif name == "generate_report":
+            result = await asyncio.wait_for(generate_report(client, arguments), timeout=timeout)
         else:
             result = [TextContent(type="text", text=f"Unknown tool: {name}")]
             
@@ -1018,6 +1100,242 @@ async def db_vulns(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextConte
 
 async def db_notes(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
     return await _db_query(client, 'db.notes', args)
+
+
+# --------------------------------------------------------------------------
+# v1.2.0 — ExchangeZone, SessionJournal, MeterpreterActions, Report
+# Modélisation de référence : docs/03-specifications.md § 7 à 11 (VALIDÉ)
+# --------------------------------------------------------------------------
+
+from pathlib import Path as _Path
+
+# ExchangeZone : racine ~ share/ du dépôt (INV-10 à 12)
+EXCHANGE_ZONE_ROOT = _Path(__file__).resolve().parent / "share"
+EXCHANGE_ZONE_FILES = EXCHANGE_ZONE_ROOT / "files"
+EXCHANGE_ZONE_REPORTS = EXCHANGE_ZONE_ROOT / "reports"
+
+
+def exchange_zone_init() -> None:
+    """Crée l'arborescence de l'ExchangeZone si absente (§ 8.1)."""
+    EXCHANGE_ZONE_FILES.mkdir(parents=True, exist_ok=True)
+    EXCHANGE_ZONE_REPORTS.mkdir(parents=True, exist_ok=True)
+
+
+def exchange_zone_resolve(subdir: _Path, name: str) -> _Path:
+    """Résout un nom fourni par l'agent DANS un tiroir de l'ExchangeZone.
+
+    Refus explicite (INV-10) : nom absolu, composant '..',
+    ou lien symbolique qui s'échapperait de la zone.
+    """
+    if not name or _Path(name).is_absolute() or ".." in _Path(name).parts:
+        raise ValueError(f"Refused path (ExchangeZone policy INV-10): {name!r}")
+    resolved = (subdir / name).resolve()
+    if resolved != subdir and subdir not in resolved.parents:
+        raise ValueError(f"Refused path (ExchangeZone policy INV-10): {name!r}")
+    return resolved
+
+
+# SessionJournal : cursor sid -> dernier seq lu (§ 8.2, INV-13/14)
+session_journal_cursors: Dict[str, int] = {}
+
+
+def _get_meterpreter_session(client: MsfRpcClient, session_id: str):
+    """Retourne la session si elle existe ET est de type meterpreter."""
+    sessions = client.sessions.list
+    if str(session_id) not in sessions:
+        raise KeyError(f"Session {session_id} does not exist")
+    if sessions[str(session_id)].get("type") != "meterpreter":
+        raise ValueError(f"Session {session_id} is not a Meterpreter session")
+    return client.sessions.session(str(session_id))
+
+
+async def session_read_journal(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    """Lit le journal natif (ring) d'une session depuis le curseur (INV-14)."""
+    session_id = str(args["session_id"])
+    from_start = bool(args.get("from_start", False))
+    try:
+        def _read():
+            sessions = client.sessions.list
+            if session_id not in sessions:
+                raise KeyError(f"Session {session_id} does not exist")
+            ring = client.sessions.session(session_id).ring
+            last = ring.last
+            start = 0 if (from_start or session_id not in session_journal_cursors) else session_journal_cursors[session_id]
+            entries = []
+            seq = start
+            while seq <= last:
+                try:
+                    entry = ring.read(seq)
+                except Exception:
+                    # séquence trop vieille (troncation tête native) : on saute
+                    seq += 1
+                    continue
+                data = entry.get("data", "") if isinstance(entry, dict) else str(entry)
+                entries.append({"seq": seq, "data": data})
+                seq += 1
+            session_journal_cursors[session_id] = last + 1
+            return {"session_id": session_id, "from_seq": start, "to_seq": last, "entries": entries}
+        result = await asyncio.to_thread(_read)
+        return [TextContent(type="text", text=json.dumps(result, indent=2, default=str))]
+    except KeyError as e:
+        return [TextContent(type="text", text=f"Error: {e}")]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Error reading session journal: {e}")]
+
+
+async def session_clear_journal(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    """Efface le ring d'une session et remet le curseur à 0."""
+    session_id = str(args["session_id"])
+    try:
+        def _clear():
+            sessions = client.sessions.list
+            if session_id not in sessions:
+                raise KeyError(f"Session {session_id} does not exist")
+            client.sessions.session(session_id).ring.clear()
+            session_journal_cursors.pop(session_id, None)
+            return {"session_id": session_id, "cleared": True}
+        result = await asyncio.to_thread(_clear)
+        return [TextContent(type="text", text=json.dumps(result, indent=2))]
+    except KeyError as e:
+        return [TextContent(type="text", text=f"Error: {e}")]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Error clearing session journal: {e}")]
+
+
+async def _meterpreter_action(client: MsfRpcClient, session_id: str, command: str) -> str:
+    """Exécute une commande Meterpreter et retourne sa sortie."""
+    def _run():
+        session = _get_meterpreter_session(client, session_id)
+        session.write(command)
+        time.sleep(2)  # même convention que interact_session
+        return session.read()
+    return await asyncio.to_thread(_run)
+
+
+async def session_upload(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    """Dépose un fichier de l'ExchangeZone sur la cible (§ 8.3)."""
+    session_id = str(args["session_id"])
+    try:
+        exchange_zone_init()
+        local_path = exchange_zone_resolve(EXCHANGE_ZONE_FILES, args["local_name"])
+        remote_path = str(args["remote_path"])
+        if not local_path.is_file():
+            return [TextContent(type="text", text=f"Error: file not found in ExchangeZone: {args['local_name']}")]
+        output = await _meterpreter_action(client, session_id, f'upload "{local_path}" "{remote_path}"')
+        result = {"session_id": session_id, "action": "upload", "local_file": str(local_path), "remote_path": remote_path, "output": output}
+        return [TextContent(type="text", text=json.dumps(result, indent=2, default=str))]
+    except ValueError as e:
+        return [TextContent(type="text", text=f"Error: {e}")]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Error uploading file: {e}")]
+
+
+async def session_download(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    """Ramène un fichier de la cible dans l'ExchangeZone (§ 8.3)."""
+    session_id = str(args["session_id"])
+    try:
+        exchange_zone_init()
+        remote_path = str(args["remote_path"])
+        local_path = exchange_zone_resolve(EXCHANGE_ZONE_FILES, args["local_name"])
+        output = await _meterpreter_action(client, session_id, f'download "{remote_path}" "{local_path}"')
+        result = {"session_id": session_id, "action": "download", "remote_path": remote_path, "local_file": str(local_path), "exists": local_path.is_file(), "output": output}
+        return [TextContent(type="text", text=json.dumps(result, indent=2, default=str))]
+    except ValueError as e:
+        return [TextContent(type="text", text=f"Error: {e}")]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Error downloading file: {e}")]
+
+
+async def session_screenshot(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    """Capture d'écran via Meterpreter, recopiée dans l'ExchangeZone (§ 8.3).
+
+    Le fichier naît dans le loot de msfrpcd (INV-11, exception documentée) ;
+    on le recopie vers files/, l'agent ne voit jamais le chemin d'origine.
+    """
+    session_id = str(args["session_id"])
+    try:
+        exchange_zone_init()
+        output = await _meterpreter_action(client, session_id, "screenshot")
+        # Le chemin du JPEG figure dans la sortie de la commande (hypothèse à
+        # vérifier en test réel, voir trace d'exécution manuelle).
+        import re as _re
+        match = _re.search(r"(/[^ '\"]+\.(?:jpe?g|png|bmp))", output or "")
+        if not match:
+            return [TextContent(type="text", text=f"Error: screenshot command produced no file path. Output: {output}")]
+        source = _Path(match.group(1))
+        if not source.is_file():
+            return [TextContent(type="text", text=f"Error: screenshot file not found at msfrpcd loot path: {source}")]
+        destination = EXCHANGE_ZONE_FILES / f"screenshot-session-{session_id}{source.suffix}"
+        destination.write_bytes(source.read_bytes())
+        result = {"session_id": session_id, "action": "screenshot", "local_file": str(destination), "output": output}
+        return [TextContent(type="text", text=json.dumps(result, indent=2, default=str))]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Error taking screenshot: {e}")]
+
+
+async def generate_report(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
+    """Génère un report Markdown d'un workspace — lectures seules (INV-15)."""
+    workspace = args.get("workspace", "default")
+    try:
+        exchange_zone_init()
+
+        def _collect():
+            opts = {"workspace": workspace, "limit": 1000, "offset": 0}
+            return {
+                "hosts": client.call("db.hosts", [opts]),
+                "services": client.call("db.services", [opts]),
+                "vulns": client.call("db.vulns", [opts]),
+                "notes": client.call("db.notes", [opts]),
+                "loots": client.call("db.loots", [opts]),
+            }
+        data = await asyncio.to_thread(_collect)
+
+        def _rows(payload, key):
+            if isinstance(payload, dict) and key in payload:
+                return payload[key]
+            if isinstance(payload, list):
+                return payload
+            return []
+
+        hosts = _rows(data["hosts"], "hosts")
+        services = _rows(data["services"], "services")
+        vulns = _rows(data["vulns"], "vulns")
+        notes = _rows(data["notes"], "notes")
+        loots = _rows(data["loots"], "loots")
+
+        lines = [
+            f"# Report — workspace `{workspace}`",
+            f"*Généré le {time.strftime('%Y-%m-%d %H:%M:%S')} par metasploit-mcp*",
+            "",
+            "## Hôtes",
+        ]
+        for h in hosts:
+            lines.append(f"- **{h.get('address', '?')}** — état : {h.get('state', '?')}, OS : {h.get('os_name', '?')}")
+        lines += ["", "## Services"]
+        for s in services:
+            lines.append(f"- {s.get('host', '?')}:{s.get('port', '?')}/{s.get('proto', '?')} — {s.get('name', '?')} ({s.get('state', '?')})")
+        lines += ["", "## Vulnérabilités"]
+        for v in vulns:
+            lines.append(f"- {v.get('host', '?')} — {v.get('name', '?')}")
+        lines += ["", "## Notes"]
+        for n in notes:
+            lines.append(f"- {n.get('host', '?')} — [{n.get('ntype', '?')}] {n.get('data', '')!s}")
+        lines += ["", "## Loots"]
+        for l in loots:
+            lines.append(f"- {l.get('host', '?')} — {l.get('ltype', '?')} : {l.get('path', '?')} ({l.get('ctype', '?')})")
+        content = "\n".join(lines) + "\n"
+
+        report_path = EXCHANGE_ZONE_REPORTS / f"report-{workspace}-{time.strftime('%Y%m%d-%H%M%S')}.md"
+        report_path.write_text(content, encoding="utf-8")
+        result = {
+            "report_file": str(report_path),
+            "workspace": workspace,
+            "counts": {"hosts": len(hosts), "services": len(services), "vulns": len(vulns), "notes": len(notes), "loots": len(loots)},
+        }
+        return [TextContent(type="text", text=json.dumps(result, indent=2))]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Error generating report: {e} (is the Metasploit database initialized? run 'msfdb init')")]
+
 
 async def main():
     """Main entry point"""

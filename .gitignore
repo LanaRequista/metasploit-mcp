@@ -57,3 +57,5 @@ Thumbs.db
 *.msf
 *.rc
 loot/
+# ExchangeZone (INV-12 : données de preuve, jamais commitées)
+share/
