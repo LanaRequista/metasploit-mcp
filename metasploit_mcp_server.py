@@ -981,7 +981,12 @@ async def switch_workspace(client: MsfRpcClient, args: Dict[str, Any]) -> List[T
     workspace = args["workspace"]
     try:
         def _switch():
-            return client.call('db.workspace', [workspace])
+            # Create the workspace if it does not exist, then activate it
+            try:
+                client.call('db.add_workspace', [workspace])
+            except Exception:
+                pass  # already exists
+            return client.call('db.set_workspace', [workspace])
         result = await asyncio.to_thread(_switch)
         return [TextContent(type="text", text=json.dumps({
             "status": "success",
