@@ -583,21 +583,24 @@ async def run_exploit(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextCo
             # Get exploit module
             exploit = client.modules.use('exploit', exploit_name)
             
-            # Set basic options (conditional based on exploit type)
-            if exploit_name != "multi/handler":  # Handlers don't use RHOSTS
+            # Set basic options, only those the module actually supports
+            if 'RHOSTS' in exploit.options and exploit_name != "multi/handler":
                 exploit['RHOSTS'] = target
-            
-            exploit['LHOST'] = lhost
-            exploit['LPORT'] = lport
-            
+            if 'LHOST' in exploit.options:
+                exploit['LHOST'] = lhost
+            if 'LPORT' in exploit.options:
+                exploit['LPORT'] = lport
+
             # Set additional options
             for key, value in options.items():
-                exploit[key] = value
+                _set_option(exploit, key, value)
 
             # Validate required options before executing
+            provided = set(options.keys())
+            if 'RHOSTS' in exploit.options and target:
+                provided.add('RHOSTS')
             missing = [opt for opt in _required_options(exploit)
-                       if opt not in ('RHOSTS', 'LHOST', 'LPORT')
-                       and exploit.option_defined(opt) and not exploit[opt]]
+                       if opt not in provided and opt not in ('LHOST', 'LPORT')]
             if missing:
                 raise ValueError(f"Missing required options: {', '.join(missing)}. Use get_module_options for details.")
 
@@ -641,7 +644,7 @@ async def run_auxiliary(client: MsfRpcClient, args: Dict[str, Any]) -> List[Text
             
             # Set options
             for key, value in options.items():
-                aux[key] = value
+                _set_option(aux, key, value)
                 
             # Execute module
             job_id = aux.execute()
@@ -728,7 +731,7 @@ async def generate_payload(client: MsfRpcClient, args: Dict[str, Any]) -> List[T
             payload['LPORT'] = lport
             
             for key, value in options.items():
-                payload[key] = value
+                _set_option(payload, key, value)
                 
             # Generate payload
             payload_data = payload.payload_generate(fmt=format_type)
@@ -781,7 +784,7 @@ async def start_handler(client: MsfRpcClient, args: Dict[str, Any]) -> List[Text
             
             # Set handler options
             for key, value in options.items():
-                handler[key] = value
+                _set_option(handler, key, value)
                 
             # Start handler
             job_id = handler.execute(payload=payload)
@@ -854,7 +857,7 @@ async def run_post_module(client: MsfRpcClient, args: Dict[str, Any]) -> List[Te
         
         # Set additional options
         for key, value in options.items():
-            post[key] = value
+            _set_option(post, key, value)
             
         # Execute module
         job_id = post.execute()
@@ -871,16 +874,29 @@ async def run_post_module(client: MsfRpcClient, args: Dict[str, Any]) -> List[Te
     except Exception as e:
         return [TextContent(type="text", text=f"Error running post module: {e}")]
 
-def _required_options(module) -> List[str]:
-    """Return the list of required option names for a module"""
-    required = []
+def _option_details(module) -> Dict[str, Dict[str, Any]]:
+    """Return {option_name: info_dict} for a module"""
+    details = {}
     try:
-        for opt_name, opt_info in module.options.items():
-            if opt_info.get('required', False) and opt_info.get('default', '') in ('', None):
-                required.append(opt_name)
+        for opt_name in module.options:
+            try:
+                details[opt_name] = module.optioninfo(opt_name)
+            except Exception:
+                continue
     except Exception:
         pass
-    return required
+    return details
+
+def _required_options(module) -> List[str]:
+    """Return the list of required option names (without default) for a module"""
+    return [name for name, info in _option_details(module).items()
+            if info.get('required', False) and info.get('default', '') in ('', None)]
+
+def _set_option(module, key: str, value: Any) -> None:
+    """Set a module option, coercing boolean-like strings as needed by the RPC API"""
+    if isinstance(value, str) and value.strip().lower() in ('true', 'false'):
+        value = value.strip().lower() == 'true'
+    module[key] = value
 
 async def get_module_options(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
     """Get detailed info and options for any module type"""
@@ -897,16 +913,13 @@ async def get_module_options(client: MsfRpcClient, args: Dict[str, Any]) -> List
                 "options": {},
                 "required_options": _required_options(mod)
             }
-            try:
-                for opt_name, opt_info in mod.options.items():
-                    info["options"][opt_name] = {
-                        "required": opt_info.get('required', False),
-                        "default": opt_info.get('default', ''),
-                        "description": opt_info.get('desc', ''),
-                        "type": opt_info.get('type', '')
-                    }
-            except Exception:
-                pass
+            for opt_name, opt_info in _option_details(mod).items():
+                info["options"][opt_name] = {
+                    "required": opt_info.get('required', False),
+                    "default": opt_info.get('default', ''),
+                    "description": opt_info.get('desc', ''),
+                    "type": opt_info.get('type', '')
+                }
             if module_type == 'exploit':
                 info["targets"] = getattr(mod, 'targets', [])
                 info["payloads"] = getattr(mod, 'payloads', [])
@@ -927,12 +940,12 @@ async def check_exploit(client: MsfRpcClient, args: Dict[str, Any]) -> List[Text
     try:
         def _check():
             exploit = client.modules.use('exploit', exploit_name)
-            exploit['RHOSTS'] = target
+            if 'RHOSTS' in exploit.options:
+                exploit['RHOSTS'] = target
             for key, value in options.items():
-                exploit[key] = value
-            opts = {k: exploit[k] for k in exploit.options
-                    if exploit.option_defined(k) and exploit[k] not in (None, '')}
-            return client.call('module.check', ['exploit', exploit_name, opts])
+                _set_option(exploit, key, value)
+            runopts = dict(getattr(exploit, '_runopts', {}))
+            return client.call('module.check', ['exploit', exploit_name, runopts])
 
         result = await asyncio.to_thread(_check)
 
@@ -983,7 +996,7 @@ async def _db_query(client: MsfRpcClient, method: str, args: Dict[str, Any]) -> 
     limit = args.get("limit", 50)
     try:
         def _query():
-            return client.call(method, [workspace, limit, 0])
+            return client.call(method, [{"workspace": workspace, "limit": limit, "offset": 0}])
         rows = await asyncio.to_thread(_query)
         return [TextContent(type="text", text=json.dumps(rows, indent=2, default=str))]
     except Exception as e:
