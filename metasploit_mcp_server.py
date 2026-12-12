@@ -650,6 +650,19 @@ async def get_exploit_info(client: MsfRpcClient, args: Dict[str, Any]) -> List[T
     except Exception as e:
         return [TextContent(type="text", text=f"Error getting exploit info: {e}")]
 
+
+def _fix_payload_options(payload) -> None:
+    """Scalarise les options de payload non scalaires (découvert en test réel).
+
+    msfrpcd 6.5.13 rejette les valeurs non scalaires (_validate_options!),
+    mais pymetasploit3 expose AutoLoadExtensions comme liste ['stdapi'].
+    Sans ce correctif : « Invalid module option value for AutoLoadExtensions ».
+    """
+    if 'AutoLoadExtensions' in payload.options:
+        current = payload.runoptions.get('AutoLoadExtensions')
+        if isinstance(current, (list, tuple)):
+            payload['AutoLoadExtensions'] = ','.join(str(x) for x in current)
+
 async def run_exploit(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
     """Execute an exploit"""
     exploit_name = args["exploit_name"]
@@ -688,6 +701,7 @@ async def run_exploit(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextCo
 
             # Set payload
             payload = client.modules.use('payload', payload_name)
+            _fix_payload_options(payload)
             payload['LHOST'] = lhost
             payload['LPORT'] = lport
             
@@ -807,6 +821,7 @@ async def generate_payload(client: MsfRpcClient, args: Dict[str, Any]) -> List[T
         def _generate_payload():
             # Get payload module
             payload = client.modules.use('payload', payload_type)
+            _fix_payload_options(payload)
             
             # Set options
             payload['LHOST'] = lhost
@@ -861,6 +876,7 @@ async def start_handler(client: MsfRpcClient, args: Dict[str, Any]) -> List[Text
             
             # Set payload
             payload = client.modules.use('payload', payload_type)
+            _fix_payload_options(payload)
             payload['LHOST'] = lhost
             payload['LPORT'] = lport
             
@@ -1234,13 +1250,21 @@ async def session_upload(client: MsfRpcClient, args: Dict[str, Any]) -> List[Tex
 
 
 async def session_download(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
-    """Ramène un fichier de la cible dans l'ExchangeZone (§ 8.3)."""
+    """Ramène un fichier de la cible dans l'ExchangeZone (§ 8.3).
+
+    Découvert en test réel : la commande meterpreter `download` traite la
+    destination locale comme un RÉPERTOIRE et y dépose le fichier sous son
+    nom distant. On télécharge donc dans files/ puis on renomme.
+    """
     session_id = str(args["session_id"])
     try:
         exchange_zone_init()
         remote_path = str(args["remote_path"])
         local_path = exchange_zone_resolve(EXCHANGE_ZONE_FILES, args["local_name"])
-        output = await _meterpreter_action(client, session_id, f'download "{remote_path}" "{local_path}"')
+        output = await _meterpreter_action(client, session_id, f'download "{remote_path}" "{EXCHANGE_ZONE_FILES}"')
+        downloaded = EXCHANGE_ZONE_FILES / (_Path(remote_path).name or "download")
+        if downloaded.is_file() and downloaded != local_path:
+            downloaded.replace(local_path)
         result = {"session_id": session_id, "action": "download", "remote_path": remote_path, "local_file": str(local_path), "exists": local_path.is_file(), "output": output}
         return [TextContent(type="text", text=json.dumps(result, indent=2, default=str))]
     except ValueError as e:

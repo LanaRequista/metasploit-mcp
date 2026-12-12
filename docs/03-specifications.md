@@ -425,3 +425,66 @@ remplacement (pas de rupture pour les appelants existants).
 *Statut : VALIDÉ par l'humain (Christophe) le 12/12/2026 après relecture
 et reformulations. Ce document est la référence : toute évolution future
 le modifie d'abord, le code ensuite.*
+
+## 12. Retours/Patches — écarts constatés en test réel (13/12/2026)
+
+> **Statut : PROPOSITION — re-validation humaine requise avant correctif de code**
+> (règle transverse : la phase de test contredit le modèle → patch au
+> document, écart consigné, STOP).
+
+### 12.1 Le ring natif n'existe pas dans msfrpcd 6.5.13 (H1 tombée)
+
+Les tests réels contre msfrpcd 6.5.13 ont montré :
+- `session.ring_read` / `ring_last` / `ring_clear` répondent
+  « Session meterpreter does not support ring operations » ;
+- vérifié dans `rpc_session.rb:592` : le RPC exige
+  `s.respond_to?(:ring)` — et AUCUNE classe de session de Metasploit
+  6.5.13 ne définit `ring`. Le RPC ring buffer est du code mort pour
+  tous les types de session.
+
+**Patch proposé pour § 8.2 (SessionJournal)** : abandon du ring natif ;
+le journal devient un **buffer mémoire borné côté serveur** — le choix
+initial de l'humain (« buffer borné mémoire », invalidé par nous au
+profit du ring, rétabli par la réalité) :
+
+- un buffer par session (liste d'entrées {seq, data}), alimenté par
+  chaque commande passée par `interact_session` ou les actions
+  Meterpreter (la sortie y est conservée) ;
+- bornage : taille max par session (proposition : 1 Mo, troncation
+  tête) — jamais de crash mémoire ;
+- le curseur `sid → seq lu` est conservé tel quel : INV-13 et INV-14
+  demeurent, seuls change le stockage (serveur au lieu de msfrpcd) ;
+- `session_clear_journal` vide le buffer + le curseur.
+
+Conséquence assumée : la sortie d'une commande tapée directement dans
+msfconsole (hors serveur MCP) n'apparaîtra pas dans le journal — le
+journal ne couvre que ce que le serveur a produit.
+
+### 12.2 Limitation generate_payload (constat, sans correctif proposé)
+
+`payload_generate` de pymetasploit3 ignore le paramètre format : l'outil
+`generate_payload` ne produit que le stager brut, quelle que soit la
+valeur de `format`. Étiqueté : limitation documentée ; la description de
+l'outil sera corrigée pour ne pas promettre exe/elf. Un vrai besoin de
+binaire → passer par `msfvenom` (hors périmètre du serveur RPC).
+
+### 12.3 Screenshot sur Meterpreter Linux (constat, sans correctif)
+
+Le Meterpreter x64/linux ne supporte pas `screenshot` (erreur stdapi).
+L'outil renvoie l'erreur proprement (chemin explicite, pas de crash) —
+comportement correct. La validation du chemin de fichier JPEG (H2) ne
+peut se faire que sur une cible Windows — non vérifiable sur ce
+banc de test.
+
+### 12.4 Bugs corrigés pendant les tests (tracés, code déjà patché)
+
+- `_fix_payload_options` : msfrpcd 6.5.13 rejette les options non
+  scalaires ; pymetasploit3 expose `AutoLoadExtensions` comme liste.
+  Corrigé dans `run_exploit`, `generate_payload`, `start_handler`.
+  (Bug hérité v1.1.0, jamais testé en réel avant.)
+- `session_download` : la commande meterpreter `download` traite la
+  destination comme un répertoire — corrigé par téléchargement dans
+  files/ puis renommage.
+
+*Statut de cette section : PROPOSITION — re-validation humaine requise
+(§ 12.1 notamment ; § 12.2 et 12.3 sont des étiquettes, sans action).*
