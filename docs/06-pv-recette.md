@@ -1,7 +1,16 @@
 # PV de recette — v1.2.0
 
-> **Statut : PROPOSITION** — red-team mené par l'agent le 12/12/2026.
-> Les tests réels (msfrpcd) restent à exécuter. Seul l'humain écrit VALIDÉ.
+> **Statut : VALIDÉ par l'humain (Christophe) le 12/12/2026.**
+> Red-team mené par l'agent le 12/12/2026 (faiblesses corrigées et
+> re-testées), puis recette **humaine** le même soir : l'opérateur a
+> piloté les outils en conditions réelles (scan de sa machine, balayage
+> du réseau wifi, scan de sa Freebox, recensement des vulnérabilités,
+> génération et lecture du report) et a porté un jugement favorable
+> (« oui le report est ok »). Action corrective de l'opérateur suite au
+> report : mot de passe d'administration de la Freebox renforcé.
+> Constat non bloquant consigné pour la prochaine vague : la section
+> Notes du report affiche le dictionnaire brut des scanners (HTML
+> complet) — résumé/troncature à prévoir.
 
 ## Red-team — attaques menées sur le livrable v1.2.0 (12/12/2026)
 
