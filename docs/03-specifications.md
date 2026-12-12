@@ -428,7 +428,10 @@ le modifie d'abord, le code ensuite.*
 
 ## 12. Retours/Patches — écarts constatés en test réel (13/12/2026)
 
-> **Statut : PROPOSITION — re-validation humaine requise avant correctif de code**
+> **Statut : § 12.1 VALIDÉ par l'humain (Christophe) le 13/12/2026**
+> (bornage 1 Mo par session, confirmé à l'oral après question sur la
+> suffisance du plafond). § 12.2 et 12.3 : étiquettes sans action.
+> § 12.4 : correctifs déjà appliqués et tracés.
 > (règle transverse : la phase de test contredit le modèle → patch au
 > document, écart consigné, STOP).
 

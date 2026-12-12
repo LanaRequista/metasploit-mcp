@@ -205,7 +205,7 @@ async def handle_list_tools() -> List[Tool]:
         ),
         Tool(
             name="generate_payload",
-            description="Generate a Metasploit payload",
+            description="Generate a Metasploit payload (raw stager only: pymetasploit3 ignores the format parameter; use msfvenom for binary formats)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -796,6 +796,7 @@ async def interact_session(client: MsfRpcClient, args: Dict[str, Any]) -> List[T
         
         # Read output
         output = session.read()
+        _journal_append(session_id, f"> {command}\n{output}")
         
         result = {
             "session_id": session_id,
@@ -1151,8 +1152,22 @@ def exchange_zone_resolve(subdir: _Path, name: str) -> _Path:
     return resolved
 
 
-# SessionJournal : cursor sid -> dernier seq lu (§ 8.2, INV-13/14)
+# SessionJournal (§ 8.2, patch § 12.1 VALIDÉ le 13/12/2026) :
+# le ring natif msfrpcd est du code mort (6.5.13) — le journal vit en
+# mémoire serveur, borné à JOURNAL_MAX_BYTES par session (troncation tête).
+JOURNAL_MAX_BYTES = 1024 * 1024  # 1 Mo par session
+session_journal_buffers: Dict[str, List[Dict[str, Any]]] = {}
 session_journal_cursors: Dict[str, int] = {}
+
+
+def _journal_append(session_id: str, data: str) -> None:
+    """Ajoute une sortie au journal borné d'une session (INV-13/14)."""
+    entries = session_journal_buffers.setdefault(session_id, [])
+    seq = (entries[-1]["seq"] + 1) if entries else 0
+    entries.append({"seq": seq, "data": str(data)})
+    size = sum(len(e["data"]) for e in entries)
+    while size > JOURNAL_MAX_BYTES and entries:
+        size -= len(entries.pop(0)["data"])
 
 
 def _get_meterpreter_session(client: MsfRpcClient, session_id: str):
@@ -1166,7 +1181,11 @@ def _get_meterpreter_session(client: MsfRpcClient, session_id: str):
 
 
 async def session_read_journal(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
-    """Lit le journal natif (ring) d'une session depuis le curseur (INV-14)."""
+    """Lit le journal d'une session depuis le curseur (INV-14).
+
+    Journal mémoire borné (§ 12.1) : ne couvre que les commandes passées
+    via ce serveur MCP.
+    """
     session_id = str(args["session_id"])
     from_start = bool(args.get("from_start", False))
     try:
@@ -1174,26 +1193,21 @@ async def session_read_journal(client: MsfRpcClient, args: Dict[str, Any]) -> Li
             sessions = client.sessions.list
             if session_id not in sessions:
                 raise KeyError(f"Session {session_id} does not exist")
-            # INV-13 : les curseurs de sessions mortes disparaissent ici
-            for dead in [s for s in session_journal_cursors if s not in sessions]:
+            # INV-13 : les journaux et curseurs de sessions mortes disparaissent
+            for dead in [x for x in list(session_journal_buffers) + list(session_journal_cursors)
+                         if x not in sessions]:
+                session_journal_buffers.pop(dead, None)
                 session_journal_cursors.pop(dead, None)
-            ring = client.sessions.session(session_id).ring
-            last = ring.last
+            entries = session_journal_buffers.get(session_id, [])
             start = 0 if (from_start or session_id not in session_journal_cursors) else session_journal_cursors[session_id]
-            entries = []
-            seq = start
-            while seq <= last:
-                try:
-                    entry = ring.read(seq)
-                except Exception:
-                    # séquence trop vieille (troncation tête native) : on saute
-                    seq += 1
-                    continue
-                data = entry.get("data", "") if isinstance(entry, dict) else str(entry)
-                entries.append({"seq": seq, "data": data})
-                seq += 1
-            session_journal_cursors[session_id] = last + 1
-            return {"session_id": session_id, "from_seq": start, "to_seq": last, "entries": entries}
+            new_entries = [e for e in entries if e["seq"] >= start]
+            if entries:
+                session_journal_cursors[session_id] = entries[-1]["seq"] + 1
+            else:
+                session_journal_cursors[session_id] = start
+            return {"session_id": session_id, "from_seq": start,
+                    "to_seq": (entries[-1]["seq"] if entries else start - 1),
+                    "entries": new_entries}
         result = await asyncio.to_thread(_read)
         return [TextContent(type="text", text=json.dumps(result, indent=2, default=str))]
     except KeyError as e:
@@ -1203,14 +1217,14 @@ async def session_read_journal(client: MsfRpcClient, args: Dict[str, Any]) -> Li
 
 
 async def session_clear_journal(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
-    """Efface le ring d'une session et remet le curseur à 0."""
+    """Efface le journal d'une session et remet le curseur à 0."""
     session_id = str(args["session_id"])
     try:
         def _clear():
             sessions = client.sessions.list
             if session_id not in sessions:
                 raise KeyError(f"Session {session_id} does not exist")
-            client.sessions.session(session_id).ring.clear()
+            session_journal_buffers.pop(session_id, None)
             session_journal_cursors.pop(session_id, None)
             return {"session_id": session_id, "cleared": True}
         result = await asyncio.to_thread(_clear)
@@ -1227,7 +1241,9 @@ async def _meterpreter_action(client: MsfRpcClient, session_id: str, command: st
         session = _get_meterpreter_session(client, session_id)
         session.write(command)
         time.sleep(2)  # même convention que interact_session
-        return session.read()
+        output = session.read()
+        _journal_append(session_id, f"> {command}\n{output}")
+        return output
     return await asyncio.to_thread(_run)
 
 
