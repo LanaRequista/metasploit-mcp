@@ -1158,6 +1158,9 @@ async def session_read_journal(client: MsfRpcClient, args: Dict[str, Any]) -> Li
             sessions = client.sessions.list
             if session_id not in sessions:
                 raise KeyError(f"Session {session_id} does not exist")
+            # INV-13 : les curseurs de sessions mortes disparaissent ici
+            for dead in [s for s in session_journal_cursors if s not in sessions]:
+                session_journal_cursors.pop(dead, None)
             ring = client.sessions.session(session_id).ring
             last = ring.last
             start = 0 if (from_start or session_id not in session_journal_cursors) else session_journal_cursors[session_id]
@@ -1325,7 +1328,11 @@ async def generate_report(client: MsfRpcClient, args: Dict[str, Any]) -> List[Te
             lines.append(f"- {l.get('host', '?')} — {l.get('ltype', '?')} : {l.get('path', '?')} ({l.get('ctype', '?')})")
         content = "\n".join(lines) + "\n"
 
-        report_path = EXCHANGE_ZONE_REPORTS / f"report-{workspace}-{time.strftime('%Y%m%d-%H%M%S')}.md"
+        report_name = f"report-{workspace}-{time.strftime('%Y%m%d-%H%M%S')}.md"
+        # Red-team : le nom de fichier passe lui aussi par le résolveur
+        # ExchangeZone — un workspace piégé (« ../.. ») ne peut plus faire
+        # sortir l'écriture de reports/ (INV-10).
+        report_path = exchange_zone_resolve(EXCHANGE_ZONE_REPORTS, report_name)
         report_path.write_text(content, encoding="utf-8")
         result = {
             "report_file": str(report_path),
