@@ -1316,6 +1316,29 @@ async def session_screenshot(client: MsfRpcClient, args: Dict[str, Any]) -> List
         return [TextContent(type="text", text=f"Error taking screenshot: {e}")]
 
 
+def _summarize_note(note: Dict[str, Any]) -> str:
+    """Résume une note pour le report (§ 12.5) : la base garde tout,
+    le report résume — dictionnaire aplati, valeurs tronquées à 120,
+    contenu HTML réduit à 150."""
+    ntype = note.get("type") or note.get("ntype") or "?"
+    data = note.get("data", "")
+    if isinstance(data, dict):
+        parts = []
+        for key, value in data.items():
+            text = " ".join(str(value).split())
+            if key == "content":
+                text = text[:150] + ("…" if len(text) > 150 else "")
+            elif len(text) > 120:
+                text = text[:117] + "…"
+            parts.append(f"{key}={text}")
+        body = ", ".join(parts)
+    else:
+        body = " ".join(str(data).split())
+        if len(body) > 120:
+            body = body[:117] + "…"
+    return f"{ntype}] {body}"
+
+
 async def generate_report(client: MsfRpcClient, args: Dict[str, Any]) -> List[TextContent]:
     """Génère un report Markdown d'un workspace — lectures seules (INV-15)."""
     workspace = args.get("workspace", "default")
@@ -1362,7 +1385,7 @@ async def generate_report(client: MsfRpcClient, args: Dict[str, Any]) -> List[Te
             lines.append(f"- {v.get('host', '?')} — {v.get('name', '?')}")
         lines += ["", "## Notes"]
         for n in notes:
-            lines.append(f"- {n.get('host', '?')} — [{n.get('ntype', '?')}] {n.get('data', '')!s}")
+            lines.append(f"- {n.get('host', '?')} — [{_summarize_note(n)}]")
         lines += ["", "## Loots"]
         for l in loots:
             lines.append(f"- {l.get('host', '?')} — {l.get('ltype', '?')} : {l.get('path', '?')} ({l.get('ctype', '?')})")
@@ -1401,7 +1424,7 @@ async def main():
             write_stream,
             InitializationOptions(
                 server_name="metasploit-mcp",
-                server_version="1.2.0",
+                server_version="1.2.1",
                 capabilities=server.get_capabilities(
                     notification_options=NotificationOptions(),
                     experimental_capabilities={}

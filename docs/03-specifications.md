@@ -491,3 +491,14 @@ banc de test.
 
 *Statut de cette section : PROPOSITION — re-validation humaine requise
 (§ 12.1 notamment ; § 12.2 et 12.3 sont des étiquettes, sans action).*
+
+### 12.5 Report : résumé des notes (VALIDÉ avec la recette humaine, 12/12/2026)
+
+Constat de recette : la section Notes affichait le dictionnaire brut des
+scanners — dont la page HTML complète — sur des dizaines de lignes.
+Règle retenue : chaque note est résumée — le champ `data` de type
+dictionnaire est aplati en `clé = valeur`, chaque valeur tronquée à 120
+caractères, et le champ `content` (corps HTML brut) réduit à 150
+caractères ; le type de note est lu sur la bonne clé (`type`).
+Rien n'est supprimé de la base : la base garde l'intégralité, seul le
+report résume.
